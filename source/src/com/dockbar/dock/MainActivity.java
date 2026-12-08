@@ -243,7 +243,7 @@ public class MainActivity extends Activity {
         rLp.topMargin = dp(14);
         root.addView(restore, rLp);
 
-        TextView foot = text("装完重启车机生效（长按音量键或整车断电）。\n"
+        TextView foot = text("装完重启生效（长按 OK 键 10 秒以上）。\n"
                 + "本工具只覆盖底栏插件 com.flyme.auto.systemuiplugin 的更新层，"
                 + "不修改任何系统文件；还原即卸载该更新层。", 11.5f, Color.parseColor("#66748A"), false);
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
@@ -381,7 +381,7 @@ public class MainActivity extends Activity {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
             s.commit(cb.getIntentSender());
             setStatus("已提交静默安装：" + name + "（" + (total / 1048576) + " MB）\n"
-                    + "完成回到本页会自动刷新状态。");
+                    + "完成回到本页会自动刷新状态；长按 OK 键 10 秒以上重启车机生效。");
             return true;
         } catch (Throwable t) {
             setStatus("静默安装不可用（" + t.getClass().getSimpleName() + "），改走系统安装界面…");
@@ -396,7 +396,8 @@ public class MainActivity extends Activity {
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             startActivity(i);
-            setStatus("已调起系统安装界面：" + name + "\n请在弹窗里点“安装”，装完重启车机生效。\n"
+            setStatus("已调起系统安装界面：" + name + "\n请在弹窗里点“安装”，"
+                    + "装完长按 OK 键 10 秒以上重启车机生效。\n"
                     + "如果提示被应用管家拦截，请到应用管家里允许“第三方调用安装”。");
         } catch (ActivityNotFoundException e) {
             setStatus("这台车没有系统安装界面。" + name + " 已放到\n"
@@ -413,7 +414,7 @@ public class MainActivity extends Activity {
                 int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
                 String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
                 if (status == PackageInstaller.STATUS_SUCCESS) {
-                    setStatus("安装完成。重启车机后底栏即生效。");
+                    setStatus("安装完成。长按 OK 键 10 秒以上重启车机后底栏生效。");
                 } else if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                     setStatus("系统要求你确认安装，请在弹窗里点“安装”。");
                 } else {
@@ -457,7 +458,7 @@ public class MainActivity extends Activity {
                         new Intent(ACTION_RESULT).setPackage(getPackageName()),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 pi.uninstall(PLUGIN, cb.getIntentSender());
-                setStatus("已提交还原，重启车机后生效。");
+                setStatus("已提交还原，长按 OK 键 10 秒以上重启车机后生效。");
                 return;
             } catch (Throwable ignored) {
             }
@@ -466,7 +467,7 @@ public class MainActivity extends Activity {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             i.setData(Uri.parse("package:" + PLUGIN));
             startActivity(i);
-            setStatus("已打开插件详情页，请点右上角“卸载更新”，完成后重启车机。");
+            setStatus("已打开插件详情页，请点右上角“卸载更新”，完成后长按 OK 键 10 秒以上重启车机。");
         } catch (Throwable t) {
             try {
                 Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
