@@ -38,6 +38,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -79,6 +84,8 @@ public class MainActivity extends Activity {
     private int lastBottomInset = -1;
     private float uiScale = 1f;
     private boolean autoSelected = false;
+    private String beforeInstallVer = null;
+    private boolean verifyingInstall = false;
 
     private BroadcastReceiver resultReceiver;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -289,7 +296,7 @@ public class MainActivity extends Activity {
 
         topRow.addView(label("DOCK 底栏", 24, C_TXT, true));
 
-        TextView ver = chip("v1.2.2", C_CHIP, C_MUTED, 10);
+        TextView ver = chip("v1.3", C_CHIP, C_MUTED, 10);
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         verLp.leftMargin = dp(10);
@@ -358,7 +365,20 @@ public class MainActivity extends Activity {
         lp.topMargin = dp(16);
         card.setLayoutParams(lp);
 
-        card.addView(label("车机自检", 12, C_MUTED, true));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(label("车机自检", 12, C_MUTED, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView diagBtn = chip("诊断", C_CHIP, C_TXT2, 10);
+        diagBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showDiag();
+            }
+        });
+        head.addView(diagBtn);
+        card.addView(head);
 
         checkText = label("正在读取…", 12.5f, C_TXT, false);
         LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(
@@ -440,6 +460,162 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------- 诊断 ----------------
+
+    private String sigOf(PackageInfo pi) {
+        try {
+            if (pi.signatures == null || pi.signatures.length == 0) {
+                return "无签名信息";
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(pi.signatures[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 6 && i < d.length; i++) {
+                sb.append(String.format("%02x", d[i]));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "读取失败";
+        }
+    }
+
+    private String timeOf(long ms) {
+        if (ms <= 0) {
+            return "-";
+        }
+        return new SimpleDateFormat("MM-dd HH:mm").format(new Date(ms));
+    }
+
+    private String buildDiagText() {
+        StringBuilder sb = new StringBuilder();
+        PackageInfo self = null;
+        try {
+            self = getPackageManager().getPackageInfo(getPackageName(), 0);
+        } catch (Throwable ignored) {
+        }
+        sb.append("应用  ").append(getPackageName()).append(' ')
+                .append(self == null ? "?" : self.versionName).append(" / ")
+                .append(self == null ? 0 : self.versionCode).append('\n');
+        sb.append("UID   ").append(android.os.Process.myUid())
+                .append("（用户 ").append(android.os.Process.myUid() / 100000).append("）\n");
+        sb.append("静默  INSTALL_PACKAGES ")
+                .append(checkSelfPermission(android.Manifest.permission.INSTALL_PACKAGES)
+                        == PackageManager.PERMISSION_GRANTED ? "有" : "无").append('\n');
+        sb.append("车机  ").append(android.os.Build.MANUFACTURER).append(' ')
+                .append(android.os.Build.MODEL).append("  API ")
+                .append(android.os.Build.VERSION.SDK_INT).append('\n');
+
+        sb.append('\n').append("车机相关包：").append('\n');
+        List<String> lines = new ArrayList<>();
+        try {
+            List<PackageInfo> all = getPackageManager()
+                    .getInstalledPackages(PackageManager.GET_SIGNATURES);
+            for (PackageInfo pi : all) {
+                String n = pi.packageName;
+                if (n == null) {
+                    continue;
+                }
+                if (!(n.startsWith("com.flyme") || n.startsWith("com.geely")
+                        || n.startsWith("com.ecarx") || n.contains("launcher")
+                        || n.contains("systemui") || n.contains("mediacontrol"))) {
+                    continue;
+                }
+                boolean sys = (pi.applicationInfo != null)
+                        && ((pi.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+                StringBuilder b = new StringBuilder();
+                b.append("· ").append(n).append('\n');
+                b.append("   ").append(pi.versionName == null ? "?" : pi.versionName)
+                        .append(" · ").append(pi.versionCode)
+                        .append(" · ").append(sys ? "系统" : "第三方").append('\n');
+                b.append("   ").append(sigOf(pi)).append(" · 更新 ").append(timeOf(pi.lastUpdateTime));
+                if (n.contains("systemuiplugin") || n.contains("launcher")) {
+                    String dir = pi.applicationInfo == null ? null : pi.applicationInfo.sourceDir;
+                    b.append('\n').append("   ").append(dir == null ? "-" : dir);
+                }
+                lines.add(b.toString());
+            }
+        } catch (Throwable t) {
+            sb.append("列举失败：").append(t.getClass().getSimpleName()).append('\n');
+        }
+        java.util.Collections.sort(lines);
+        for (String l : lines) {
+            sb.append(l).append('\n');
+        }
+        if (lines.isEmpty()) {
+            sb.append("（没有匹配到相关包）").append('\n');
+        }
+        return sb.toString();
+    }
+
+    private void showDiag() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(18), dp(8));
+        card.setBackground(round(0xFF161C27, 20, C_STROKE, 1));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(label("环境诊断", 17, C_TXT, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView copy = label("复制", 11, C_TXT2, false);
+        copy.setPadding(dp(10), dp(5), dp(10), dp(5));
+        copy.setBackground(round(C_CHIP, 12));
+        copy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                android.content.ClipboardManager cm =
+                        (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("diag", buildDiagText()));
+                Toast.makeText(MainActivity.this, "已复制诊断信息", Toast.LENGTH_SHORT).show();
+            }
+        });
+        head.addView(copy);
+        card.addView(head);
+
+        final TextView t = new TextView(this);
+        t.setText(buildDiagText());
+        t.setTextSize(11 * uiScale);
+        t.setTextColor(C_TXT);
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setTextIsSelectable(true);
+        t.setLineSpacing(dp(3), 1f);
+        t.setPadding(dp(2), dp(12), dp(2), dp(10));
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(t, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        int hPx = (int) (getResources().getDisplayMetrics().heightPixels * 0.58f);
+        card.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, hPx));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(6);
+        card.addView(btns, bLp);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(card).create();
+        TextView close = label("关闭", 14, C_ACCENT, true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(18), dp(10), dp(14), dp(12));
+        close.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dlg.dismiss();
+            }
+        });
+        btns.addView(close);
+
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int maxW = getResources().getDisplayMetrics().widthPixels - dp(72);
+            dlg.getWindow().setLayout(Math.min(dp(520), maxW), ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
     // ---------------- 自检 ----------------
 
     private void refreshCheck() {
@@ -460,6 +636,20 @@ public class MainActivity extends Activity {
             } else {
                 sb.append("当前  原厂浓度");
             }
+
+            if (verifyingInstall && beforeInstallVer != null) {
+                String now = vn + "/" + pi.versionCode;
+                if (now.equals(beforeInstallVer)) {
+                    sb.append('\n').append("⚠ 安装看似完成，但插件版本没变（")
+                            .append(beforeInstallVer).append("）");
+                } else {
+                    sb.append('\n').append("✔ 插件已被替换为 ").append(vn);
+                }
+                verifyingInstall = false;
+            }
+
+            sb.append('\n').append("签名  ").append(sigOf(pi)).append(" · 更新 ")
+                    .append(timeOf(pi.lastUpdateTime));
 
             if (pi.versionCode > SRC_VERSION_CODE) {
                 sb.append('\n').append("注意  车机版本比内置包新（").append(SRC_VERSION_CODE)
@@ -546,6 +736,7 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        rememberPluginState();
         openSystemInstaller(apk, name);
     }
 
@@ -580,6 +771,16 @@ public class MainActivity extends Activity {
             setStatus("静默安装不可用（" + t.getClass().getSimpleName() + "），改走系统安装界面…");
             return false;
         }
+    }
+
+    private void rememberPluginState() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(PLUGIN, 0);
+            beforeInstallVer = pi.versionName + "/" + pi.versionCode;
+        } catch (Throwable t) {
+            beforeInstallVer = null;
+        }
+        verifyingInstall = true;
     }
 
     private void openSystemInstaller(File apk, String name) {
