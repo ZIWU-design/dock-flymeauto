@@ -58,6 +58,6 @@ if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 
 & "$jdk\bin\java.exe" -jar "$bt\lib\apksigner.jar" verify --print-certs "$out\signed.apk"
 
-$finalName = Join-Path $proj 'DOCK底栏美化_v1.2.1.apk'
+$finalName = Join-Path $proj 'DOCK底栏美化_v1.2.2.apk'
 Copy-Item -LiteralPath "$out\signed.apk" -Destination $finalName -Force
 'OK -> {0} ({1:N2} MB)' -f $finalName, ((Get-Item $finalName).Length / 1MB)

@@ -289,7 +289,7 @@ public class MainActivity extends Activity {
 
         topRow.addView(label("DOCK 底栏", 24, C_TXT, true));
 
-        TextView ver = chip("v1.2.1", C_CHIP, C_MUTED, 10);
+        TextView ver = chip("v1.2.2", C_CHIP, C_MUTED, 10);
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         verLp.leftMargin = dp(10);
@@ -749,7 +749,7 @@ public class MainActivity extends Activity {
 
     private void showDisclaimer() {
         cardDialog("使用前请确认",
-                "本工具为个人自用、非官方程序，仅调整底栏底色的不透明度，不涉及音乐小窗，也不修改系统文件。\n\n"
+                "本工具为个人自用、非官方程序，仅调整底栏底色的不透明度，不涉及播放小窗、地图组件、应用建议小卡片，也不修改系统文件。\n\n"
                         + "原理：以「覆盖更新层」的方式替换 com.flyme.auto.systemuiplugin，还原即卸载该层。\n\n"
                         + "风险：修改车机原生界面可能导致界面异常、配置丢失，甚至影响质保。行车途中请勿操作，后果自负。",
                 "同意", "退出",
