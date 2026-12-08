@@ -1,0 +1,15 @@
+# 构建中间产物
+build/out/
+
+# 签名私钥（绝不要入库）
+*.keystore
+
+# 内置到 APK 的插件包（单个 16MB，可用 build/extract_assets.py 从原工具重新抽取）
+assets/*.apk
+
+# 编译出来的成品包
+*.apk
+
+# 系统文件
+Thumbs.db
+desktop.ini
