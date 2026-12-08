@@ -61,8 +61,8 @@ public class MainActivity extends Activity {
 
     // 档位：{asset, 百分比, 名称, 说明}
     private static final String[][] LEVELS = {
-            {"b10.apk", "10", "很轻", "壁纸几乎复原，只留一层薄纱"},
-            {"b20.apk", "20", "轻透", "壁纸颜色透得出，白字依然清楚"},
+            {"b10.apk", "10", "很轻", "桌面几乎复原，只留一层薄纱"},
+            {"b20.apk", "20", "轻透", "桌面颜色透得出，图标依然清楚"},
             {"b30.apk", "30", "半透", "典型玻璃感，底栏轮廓可辨"},
             {"b50.apk", "50", "偏实", "只在深色背景上能看出通透"},
             {"b80.apk", "80", "接近原厂", "几乎原厂浓度，仅轻微通透"}
@@ -290,7 +290,7 @@ public class MainActivity extends Activity {
 
         topRow.addView(label("DOCK 底栏", 24, C_TXT, true));
 
-        TextView ver = chip("v1.1", C_CHIP, C_MUTED, 10);
+        TextView ver = chip("v1.2", C_CHIP, C_MUTED, 10);
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         verLp.leftMargin = dp(10);
@@ -407,7 +407,7 @@ public class MainActivity extends Activity {
 
         bigPreview = new DockPreview(this);
         LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(78));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(92));
         pvLp.topMargin = dp(12);
         card.addView(bigPreview, pvLp);
 
