@@ -69,7 +69,6 @@ public class MainActivity extends Activity {
     };
 
     private TextView checkText;
-    private TextView stateBadge;
     private TextView statusText;
     private TextView descText;
     private TextView installBtn;
@@ -290,21 +289,15 @@ public class MainActivity extends Activity {
 
         topRow.addView(label("DOCK 底栏", 24, C_TXT, true));
 
-        TextView ver = chip("v1.2", C_CHIP, C_MUTED, 10);
+        TextView ver = chip("v1.2.1", C_CHIP, C_MUTED, 10);
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         verLp.leftMargin = dp(10);
         topRow.addView(ver, verLp);
 
-        stateBadge = chip("读取中", C_CHIP, C_TXT2, 10);
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        badgeLp.leftMargin = dp(10);
-        topRow.addView(stateBadge, badgeLp);
-
         header.addView(topRow);
 
-        TextView sub = label("只改底栏 · 不含音乐小窗 · 25 款星瑞 Flyme Auto 2.3", 12, C_MUTED, false);
+        TextView sub = label("25 款星瑞 Flyme Auto 2.3", 12, C_MUTED, false);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(6);
@@ -490,15 +483,6 @@ public class MainActivity extends Activity {
         }
         autoSelected = true;
 
-        if (currentLevel > 0) {
-            stateBadge.setText("已装 " + currentLevel + "%");
-            stateBadge.setBackground(round(C_ACCENT_SOFT, 20, 0xFF2A4370, 1));
-            stateBadge.setTextColor(0xFF8FB2FF);
-        } else {
-            stateBadge.setText("原厂");
-            stateBadge.setBackground(round(C_CHIP, 20));
-            stateBadge.setTextColor(C_TXT2);
-        }
     }
 
     // ---------------- 安装 ----------------
