@@ -595,3 +595,37 @@ v1.14 的浓度本来就是 `resources.arsc` 里 `bottom_bar_color_without_alpha
 3. 打开诊断 →「轻透」段：应看到「当前档位 20%（实时）」与来自广播的插件日志（`cmd=level ... | ok ... pct=20 a=51`）。
 4. v2.3 额外一步：在桌面点「⤓ 抓取当前桌面作底图」→ App 自动退到后台约 1.2s（期间底栏消失）→ 自动回前台，toast 显示「底图已更新」或具体异常名；底栏应变成当前壁纸的毛玻璃。
 5. 若 v2.3 报 `抓取失败：<异常名>`，说明反射截屏被拦；日志里会有 `shot fail ...`，下一步换 MediaProjection 授权截屏（需用户在弹窗点允许）。
+
+---
+
+## 10.15 v2.4：底图改成「插件自抓」（参考 BlurFloatBack 的取图思路）
+
+**外部参考**（2026-12-14 调研）
+- `BlurFloatBack`（用户提供）：`su -c screencap` 截整屏 → RenderScript `ScriptIntrinsicBlur` 高斯 → 全屏 `ImageView` 浮窗盖住。本质是静态截图遮挡，需要 root、非实时、点一下就没。**不能直接用**。
+  唯一有价值的是取图通道：它借 su 拿到 `READ_FRAME_BUFFER` 去问 SurfaceFlinger 要帧；而我们的注入代码本来就跑在 SystemUI 进程（uid 1000），这个权限本来就有，不需要 root。
+- `mmin18/RealtimeBlurView`（★3.3k）：把背景 View 画进 Bitmap 再 RenderScript 模糊，要求被模糊内容在同一棵 View 树里；SystemUI 底栏和壁纸是两个窗口，用不了。
+- `QWEA0/Liquid-Glass-Android`（★403）：SDF 折射 + 色散，需要一个可采样的 backdrop，且每帧 CPU 计算，车机 SoC 撑不住；只能借观感（边缘高光）。
+- `Ak1o-T/NothingLayer`：LSPosed 让 Nothing OS 走系统自带 blur —— 等于 Plan A，本车 SF 没开 `supports_background_blur`，已封板。
+- 结论：**模糊算法不是瓶颈，底图来源才是**；市面上没有一个库能直接拿到「SystemUI 独立窗口后面的壁纸」。
+
+**v2.4 改动**
+1. 抓图搬进插件，三条路按序试，日志记录实际用的哪条：
+   - `SurfaceControl.screenshot(Rect,int,int,int)` 反射（API 28 隐藏静态方法，进程内有 READ_FRAME_BUFFER 即可）
+   - `Runtime.exec("/system/bin/screencap -p")` 读 stdout（继承 uid 1000）
+   - 老路子：App 广播的 jpg / 上次落盘的 PNG
+2. 抓图瞬间把底栏背景置空 90ms，截到的是「底栏后面真正的壁纸」，不是它自己。
+3. 换壁纸广播（`android.intent.action.WALLPAPER_CHANGED`）触发重抓。
+4. 材质重做：模糊从「1/4 缩、r=4、3 遍」改成「1/8 缩、r=3、3 遍」（去掉 v2.3 那种竖条纹残留），加顶部内高光、底部内阴影、1px 描边、±2 灰阶噪点抗色带。
+5. 不再依赖 App 写 `/sdcard`，也不再要求用户点按钮；档位广播链路不变。
+
+**产物**
+- `DOCK底栏美化_v2.4自抓底图.apk`（vc 26 / vn `2.4-selfcap`，25.49MB）
+- 内嵌插件 dex 7,044,380B / SHA-1 `56A616240534C8A102E98A738E4B12C594CF1E28`，只含 `com.dockbar.blur.BarBlur`
+- `resources.arsc` 未动（四个档位包与 v2.3 同源 base）
+
+**验证口径（实车）**
+1. 装 v2.4 → 长按 OK 10 秒重启一次（装的是插件代码）。
+2. 桌面直接看底栏：应已是当前壁纸的毛玻璃，**不需要进 App 点任何按钮**。
+3. 打开 App → 诊断 →「毛玻璃」段日志应出现 `capture ok via surfacecontrol`（或 `screencap`）与 `ok src=captured`。
+4. 若两条都失败：日志里会有 `cap sc fail ...` / `cap exec fail ...`，此时退回 `fallback`（用旧底图），需要在 App 里点一次抓图。
+5. 切壁纸后再看底栏是否自动更新（动态壁纸未必要发广播，若没更新就走 App 的手动抓图）。
