@@ -15,6 +15,20 @@
 - 只作用于底栏：顶栏（`car_left_system_bar`）根节点是同一个类，靠
   `getLocationOnScreen().y >= screenH/2` 过滤掉。
 
+## 效果
+
+毛玻璃（左：现状纯色 ／ 右：壁纸模糊后的玻璃条）：
+
+![毛玻璃对比](docs/img/bar-compare.png)
+
+雪湖壁纸下的观感：
+
+![雪湖](docs/img/glass-snow.png)
+
+实车底栏原样（改之前，1920×112 那一条）：
+
+![实车底栏](docs/img/real-bar.png)
+
 ## 原理（三句话）
 
 1. 原厂插件包 × 4 份，只在 `resources.arsc` 的几个 alpha 字节上不同 —— 但换档位要换 APK，
