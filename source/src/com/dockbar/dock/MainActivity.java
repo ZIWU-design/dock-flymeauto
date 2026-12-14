@@ -3,6 +3,9 @@ package com.dockbar.dock;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.app.WallpaperManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -18,6 +21,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -35,6 +39,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -50,6 +55,8 @@ public class MainActivity extends Activity {
 
     private static final String PLUGIN = "com.flyme.auto.systemuiplugin";
     private static final int SRC_VERSION_CODE = 26091070;
+    /** 毛玻璃（v2.x）为 true；轻透实时版（v1.15）为 false：不抓底图、不显示毛玻璃诊断 */
+    private static final boolean BLUR_ON = true;
     private static final String ACTION_RESULT = "com.dockbar.dock.INSTALL_RESULT";
     private static final String KEY_AGREED = "agreed_v1";
 
@@ -60,51 +67,71 @@ public class MainActivity extends Activity {
     private static final int C_TXT = 0xFFE9F0F7;
     private static final int C_TXT2 = 0xFF9AAABF;
     private static final int C_MUTED = 0xFF6C7A8E;
-    private static final int C_ACCENT = 0xFF3D7BFF;
+    private static final int C_ACCENT = 0xFF65B5F0;
     private static final int C_CHIP = 0xFF1B2331;
     private static final int C_ACCENT_SOFT = 0xFF16233B;
 
-    // 档位：{asset, 百分比, 名称, 说明}
+    // 档位：{百分比, 名称, 说明}；内置包名 = b + 百分比 + .apk
     private static final String[][] LEVELS = {
-            {"b10.apk", "10", "很轻", "桌面几乎复原，只留一层薄纱"},
-            {"b20.apk", "20", "轻透", "桌面颜色透得出，图标依然清楚"},
-            {"b30.apk", "30", "半透", "典型玻璃感，底栏轮廓可辨"},
-            {"b50.apk", "50", "偏实", "只在深色背景上能看出通透"},
-            {"b80.apk", "80", "接近原厂", "几乎原厂浓度，仅轻微通透"}
+            {"5", "极轻", "几乎完全复原，只剩一点影子"},
+            {"10", "很轻", "桌面几乎复原，只留一层薄纱"},
+            {"20", "轻透", "桌面颜色透得出，图标依然清楚"},
+            {"80", "接近原厂", "几乎原厂浓度，仅轻微通透"}
     };
+
+    private String assetOf(int idx) {
+        return "b" + LEVELS[idx][0] + ".apk";
+    }
 
     private TextView checkText;
     private TextView statusText;
+    private boolean statusBusy = false;
     private TextView descText;
     private TextView installBtn;
+    private TextView grabBtn;
+    private String lastGrabError = "-";
+    private String lastGrabResult = "-";
     private DockPreview bigPreview;
     private final TextView[] chipViews = new TextView[LEVELS.length];
     private int selectedIndex = 1;
     private int currentLevel = -1;
     private int lastBottomInset = -1;
     private float uiScale = 1f;
+    private float contentRatio = 0.88f;
     private boolean autoSelected = false;
     private String beforeInstallVer = null;
     private boolean verifyingInstall = false;
 
     private BroadcastReceiver resultReceiver;
+    private BroadcastReceiver diagReceiver;
+    /** 插件回传的日志（插件进程写文件、App 这边没存储权限，所以走广播） */
+    private final List<String> diagLines = new ArrayList<>();
+    private String pluginResult = null;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        float density = getResources().getDisplayMetrics().density;
-        uiScale = density < 1.4f ? 1.18f : 1f;
+        android.util.DisplayMetrics dm0 = getResources().getDisplayMetrics();
+        float wDp = dm0.widthPixels / dm0.density;
+        float hDp = dm0.heightPixels / dm0.density;
+        uiScale = Math.max(0.85f, Math.min(1.45f, Math.min(wDp / 1000f, hDp / 640f)));
 
         Window w = getWindow();
         w.setStatusBarColor(C_BG_TOP);
         w.setNavigationBarColor(C_BG_BOTTOM);
         setContentView(buildRoot());
         registerResultReceiver();
+        registerDiagReceiver();
         if (!agreed()) {
             showDisclaimer();
         }
         refreshCheck();
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                pushLevelOnStart();
+            }
+        }, 800L);
     }
 
     @Override
@@ -121,6 +148,13 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
             resultReceiver = null;
+        }
+        if (diagReceiver != null) {
+            try {
+                unregisterReceiver(diagReceiver);
+            } catch (Throwable ignored) {
+            }
+            diagReceiver = null;
         }
         super.onDestroy();
     }
@@ -199,9 +233,26 @@ public class MainActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(16), dp(24), dp(14));
-        scroll.addView(content, new ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        content.setPadding(dp(20), dp(3), dp(20), dp(1));
+
+        LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        holder.setGravity(Gravity.CENTER_HORIZONTAL);
+        int screenWpx = getResources().getDisplayMetrics().widthPixels;
+        int contentW = (int) (screenWpx * contentRatio);
+        int hardMax = screenWpx - dp(36);
+        if (contentW > hardMax) {
+            contentW = hardMax;
+        }
+        holder.addView(new View(this), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        holder.addView(content, new LinearLayout.LayoutParams(
+                contentW, LinearLayout.LayoutParams.WRAP_CONTENT));
+        holder.addView(new View(this), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        scroll.addView(holder, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.MATCH_PARENT));
 
         content.addView(buildHeader());
         content.addView(buildCheckCard());
@@ -211,7 +262,7 @@ public class MainActivity extends Activity {
         TextView note = label("", 11, C_MUTED, false);
         LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        noteLp.topMargin = dp(14);
+        noteLp.topMargin = dp(8);
         noteLp.leftMargin = dp(2);
         noteLp.rightMargin = dp(2);
         content.addView(note, noteLp);
@@ -219,21 +270,27 @@ public class MainActivity extends Activity {
         // 底部固定操作区
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
-        bottom.setPadding(dp(24), dp(4), dp(24), dp(12));
-        root.addView(bottom, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        bottom.setPadding(dp(24), dp(2), dp(24), dp(4));
+        LinearLayout.LayoutParams bottomLp = new LinearLayout.LayoutParams(
+                contentW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bottomLp.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(bottom, bottomLp);
 
-        statusText = label("", 12, C_TXT2, false);
-        statusText.setVisibility(View.GONE);
+        statusText = label("", 11.5f, C_TXT2, false);
+        statusText.setMaxLines(2);
+        statusText.setLines(2);
+        statusText.setGravity(Gravity.TOP);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        stLp.bottomMargin = dp(8);
+        stLp.bottomMargin = dp(6);
+        stLp.leftMargin = dp(2);
+        stLp.rightMargin = dp(2);
         bottom.addView(statusText, stLp);
 
         installBtn = buildInstallButton();
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ibLp.bottomMargin = dp(10);
+        ibLp.bottomMargin = dp(6);
         bottom.addView(installBtn, ibLp);
 
         LinearLayout actions = new LinearLayout(this);
@@ -247,7 +304,7 @@ public class MainActivity extends Activity {
         restore.setGravity(Gravity.CENTER);
         restore.setTypeface(Typeface.DEFAULT_BOLD);
         restore.setBackground(round(0xFF1C232E, 12, C_STROKE, 1));
-        restore.setHeight(dp(46));
+        restore.setHeight(dp(38));
         restore.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 doRestore();
@@ -283,6 +340,7 @@ public class MainActivity extends Activity {
         });
 
         selectLevel(selectedIndex);
+        setStatus("");
         return root;
     }
 
@@ -294,9 +352,17 @@ public class MainActivity extends Activity {
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        topRow.addView(label("DOCK 底栏", 24, C_TXT, true));
+        topRow.addView(label("DOCK 底栏", 20, C_TXT, true));
 
-        TextView ver = chip("v1.3", C_CHIP, C_MUTED, 10);
+        String selfVer = "v?";
+        try {
+            PackageInfo spi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (spi.versionName != null) {
+                selfVer = "v" + spi.versionName;
+            }
+        } catch (Throwable ignored) {
+        }
+        TextView ver = chip(selfVer, C_CHIP, C_MUTED, 10);
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         verLp.leftMargin = dp(10);
@@ -340,10 +406,10 @@ public class MainActivity extends Activity {
         TextView b = label("", 15, 0xFF0B1220, true);
         b.setGravity(Gravity.CENTER);
         b.setBackground(round(C_ACCENT, 14));
-        b.setHeight(dp(50));
+        b.setHeight(dp(38));
         b.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                startInstall(LEVELS[selectedIndex][0], LEVELS[selectedIndex][1]);
+                startInstall(assetOf(selectedIndex), LEVELS[selectedIndex][0]);
             }
         });
         b.setOnTouchListener(new View.OnTouchListener() {
@@ -359,7 +425,7 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(round(C_CARD, 16, C_STROKE, 1));
-        card.setPadding(dp(16), dp(13), dp(16), dp(13));
+        card.setPadding(dp(16), dp(8), dp(16), dp(8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(16);
@@ -371,7 +437,8 @@ public class MainActivity extends Activity {
         head.addView(label("车机自检", 12, C_MUTED, true),
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView diagBtn = chip("诊断", C_CHIP, C_TXT2, 10);
+        TextView diagBtn = chip("诊断", C_CHIP, C_TXT2, 12.5f);
+        diagBtn.setPadding(dp(16), dp(6), dp(16), dp(6));
         diagBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 showDiag();
@@ -381,6 +448,7 @@ public class MainActivity extends Activity {
         card.addView(head);
 
         checkText = label("正在读取…", 12.5f, C_TXT, false);
+        checkText.setMinLines(3);
         LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         checkLp.topMargin = dp(7);
@@ -393,19 +461,20 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(round(C_CARD, 16, C_STROKE, 1));
-        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setPadding(dp(12), dp(10), dp(12), dp(12));
 
         // 档位胶囊
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < LEVELS.length; i++) {
             final int idx = i;
-            TextView c = label(LEVELS[i][2], 12, C_TXT2, true);
+            TextView c = label(LEVELS[i][1], 14.5f, C_TXT2, true);
             c.setGravity(Gravity.CENTER);
-            c.setPadding(dp(2), dp(9), dp(2), dp(9));
+            c.setPadding(dp(2), dp(6), dp(2), dp(6));
             c.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     selectLevel(idx);
+                    applyLevelLive(idx);
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -420,18 +489,179 @@ public class MainActivity extends Activity {
 
         bigPreview = new DockPreview(this);
         LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(92));
-        pvLp.topMargin = dp(12);
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        pvLp.topMargin = dp(7);
         card.addView(bigPreview, pvLp);
 
-        descText = label("", 11.5f, C_MUTED, false);
+        descText = label("", 11, C_MUTED, false);
+        descText.setSingleLine(true);
+        descText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        descLp.topMargin = dp(10);
+        descLp.topMargin = dp(4);
         card.addView(descText, descLp);
 
-        selectLevel(selectedIndex);
+        // v2.0 毛玻璃：抓一张真实桌面当模糊底图（不抓就只能拿系统壁纸，通常是默认图）
+        if (BLUR_ON) {
+            grabBtn = label("⤓ 抓取当前桌面作底图（换壁纸后需要重抓）", 11.5f, C_ACCENT, true);
+            grabBtn.setGravity(Gravity.CENTER);
+            grabBtn.setBackground(round(0xFF101A26, 9, C_STROKE, 1));
+            grabBtn.setPadding(dp(4), dp(7), dp(4), dp(7));
+            grabBtn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    grabDesk();
+                }
+            });
+            LinearLayout.LayoutParams grabLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            grabLp.topMargin = dp(8);
+            card.addView(grabBtn, grabLp);
+        }
+
         return card;
+    }
+
+    // ---------------- 与插件通信（广播，不落盘） ----------------
+
+    private void sendCtrl(String cmd) {
+        sendCtrl(cmd, 0);
+    }
+
+    private void sendCtrl(String cmd, int pct) {
+        try {
+            Intent i = new Intent("com.dockbar.dock.CTRL");
+            i.putExtra("cmd", cmd);
+            if (pct > 0) {
+                i.putExtra("pct", pct);
+            }
+            sendBroadcast(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Bitmap grabScreen() {
+        try {
+            Class<?> sc = Class.forName("android.view.SurfaceControl");
+            java.lang.reflect.Method m = sc.getMethod("screenshot", int.class, int.class);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            Object o = m.invoke(null, dm.widthPixels, dm.heightPixels);
+            if (o instanceof Bitmap) {
+                return (Bitmap) o;
+            }
+            lastGrabError = "返回不是 Bitmap";
+            return null;
+        } catch (Throwable t) {
+            lastGrabError = t.getClass().getSimpleName() + ": " + t.getMessage();
+            return null;
+        }
+    }
+
+    /**
+     * 抓当前桌面当底图。
+     * App 没有外部存储权限（写 /sdcard 会 EACCES），所以图像不走文件：
+     * 缩到 1/4 → JPEG → 塞进广播给插件，插件自己解码、放大、裁条、模糊。
+     */
+    private void grabDesk() {
+        if (grabBtn != null) {
+            grabBtn.setText("正在抓取：先收起底栏…");
+        }
+        sendCtrl("hide");
+        moveTaskToBack(true);
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                Bitmap bmp = grabScreen();
+                if (bmp == null) {
+                    lastGrabResult = "抓取失败（" + lastGrabError + "）";
+                    sendCtrl("render");
+                    restoreApp("抓取失败：" + lastGrabError);
+                    return;
+                }
+                try {
+                    int w = bmp.getWidth();
+                    int h = bmp.getHeight();
+                    Bitmap small = Bitmap.createScaledBitmap(bmp,
+                            Math.max(1, w / 4), Math.max(1, h / 4), true);
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    small.compress(Bitmap.CompressFormat.JPEG, 88, bos);
+                    byte[] jpg = bos.toByteArray();
+                    bos.close();
+                    if (small != bmp) {
+                        small.recycle();
+                    }
+                    bmp.recycle();
+
+                    Intent i = new Intent("com.dockbar.dock.CTRL");
+                    i.putExtra("cmd", "shot");
+                    i.putExtra("pct", Integer.parseInt(LEVELS[selectedIndex][0]));
+                    i.putExtra("jpg", jpg);
+                    sendBroadcast(i);
+                    lastGrabResult = "已发送 " + w + "x" + h + "（" + (jpg.length / 1024) + "KB）";
+                } catch (Throwable t) {
+                    lastGrabResult = "发送失败：" + t.getClass().getSimpleName();
+                    sendCtrl("render");
+                }
+                restoreApp(lastGrabResult);
+            }
+        }, 1200L);
+    }
+
+    /** 从后台回到前台，并把结果告诉用户 */
+    private void restoreApp(final String fallback) {
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                Intent back = new Intent(MainActivity.this, MainActivity.class);
+                back.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                startActivity(back);
+                String msg = pluginResult != null ? pluginResult : fallback;
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                if (grabBtn != null) {
+                    grabBtn.setText("⤓ 抓取当前桌面作底图（换壁纸后需要重抓）");
+                }
+                refreshCheck();
+            }
+        }, 1600L);
+    }
+
+    private String idleLine() {
+        if (BLUR_ON) {
+            return "准备就绪 · 插件装一次即可，之后切浓度/换壁纸都实时生效";
+        }
+        return "准备就绪 · 插件装一次即可，之后切浓度实时生效，不用重启";
+    }
+
+    /**
+     * 实时档位：只发广播（带 pct），插件自己应用 + 自己落盘。
+     * App 是普通第三方 uid，没有外部存储运行时权限，写 /sdcard 必然 EACCES，
+     * 所以这里绝不能再依赖写文件成功与否。
+     */
+    private void applyLevelLive(int index) {
+        int pct = Integer.parseInt(LEVELS[index][0]);
+        sendCtrl("level", pct);
+        saveLevelPref(pct);
+        Toast.makeText(this, "已实时应用 " + pct + "%（无需重装/重启）", Toast.LENGTH_SHORT).show();
+    }
+
+    private void saveLevelPref(int pct) {
+        try {
+            getSharedPreferences("dock", MODE_PRIVATE).edit().putInt("pct", pct).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private int levelPref() {
+        try {
+            return getSharedPreferences("dock", MODE_PRIVATE).getInt("pct", 0);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 启动时把上次选的档位再推一次，保证开 App 后底栏和界面一致 */
+    private void pushLevelOnStart() {
+        int pct = levelPref();
+        if (pct > 0) {
+            sendCtrl("level", pct);
+        }
     }
 
     private void selectLevel(int index) {
@@ -447,16 +677,16 @@ public class MainActivity extends Activity {
             }
             c.setBackground(round(on ? C_ACCENT : C_CHIP, 10));
             c.setTextColor(on ? 0xFF0B1220 : C_TXT2);
-            c.setText(LEVELS[i][2]);
+            c.setText(LEVELS[i][1]);
         }
         if (bigPreview != null) {
-            bigPreview.setAlphaValue(alphaOf(LEVELS[index][1]));
-        }
-        if (descText != null) {
-            descText.setText(LEVELS[index][3] + "  ·  不透明度 " + LEVELS[index][1] + "%");
+            bigPreview.setAlphaValue(alphaOf(LEVELS[index][0]));
         }
         if (installBtn != null) {
-            installBtn.setText("安装「" + LEVELS[index][2] + " " + LEVELS[index][1] + "%」");
+            installBtn.setText("安装插件 · " + LEVELS[index][1] + "（仅需一次）");
+        }
+        if (descText != null) {
+            descText.setText(LEVELS[index][2] + "  ·  不透明度 " + LEVELS[index][0] + "%");
         }
     }
 
@@ -504,9 +734,40 @@ public class MainActivity extends Activity {
         sb.append("车机  ").append(android.os.Build.MANUFACTURER).append(' ')
                 .append(android.os.Build.MODEL).append("  API ")
                 .append(android.os.Build.VERSION.SDK_INT).append('\n');
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        sb.append("屏幕  ").append(dm.widthPixels).append('x').append(dm.heightPixels)
+                .append(" @").append(dm.densityDpi).append("dpi  ")
+                .append(Math.round(dm.widthPixels / dm.density)).append('x')
+                .append(Math.round(dm.heightPixels / dm.density)).append("dp  缩放 ")
+                .append(String.format("%.2f", uiScale)).append('\n');
 
-        sb.append('\n').append("车机相关包：").append('\n');
-        List<String> lines = new ArrayList<>();
+        sb.append('\n').append(BLUR_ON ? "毛玻璃：" : "轻透：").append('\n');
+        if (BLUR_ON) {
+            try {
+                WallpaperManager wm = WallpaperManager.getInstance(this);
+                android.app.WallpaperInfo wi = wm.getWallpaperInfo();
+                sb.append("· 动态壁纸  ").append(wi == null ? "否" : wi.getPackageName()).append('\n');
+                sb.append("· 截屏权限  ").append(checkSelfPermission(
+                        "android.permission.READ_FRAME_BUFFER") == PackageManager.PERMISSION_GRANTED
+                        ? "有" : "无").append('\n');
+            } catch (Throwable t) {
+                sb.append("· 壁纸读取失败  ").append(t.getClass().getSimpleName()).append('\n');
+            }
+            sb.append("· 本次抓取  ").append(lastGrabResult).append('\n');
+            sb.append("· 插件反馈  ").append(pluginResult == null ? "-" : pluginResult).append('\n');
+        }
+        sb.append("· 当前档位  ").append(levelPref() > 0 ? levelPref() + "%（实时）" : "未选").append('\n');
+        if (diagLines.isEmpty()) {
+            sb.append("· 插件日志  无（App 启动后还没收到插件广播；重启车机后先开一次 App）").append('\n');
+        } else {
+            int from = Math.max(0, diagLines.size() - 8);
+            sb.append("· 插件日志  共 ").append(diagLines.size()).append(" 行，最近：").append('\n');
+            for (int i = from; i < diagLines.size(); i++) {
+                sb.append("   ").append(diagLines.get(i)).append('\n');
+            }
+        }
+
+        sb.append('\n').append("车机相关包：").append('\n');        List<String> lines = new ArrayList<>();
         try {
             List<PackageInfo> all = getPackageManager()
                     .getInstalledPackages(PackageManager.GET_SIGNATURES);
@@ -547,8 +808,49 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private void showDiag() {
-        LinearLayout card = new LinearLayout(this);
+    private void exportPlugin() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(PLUGIN, 0);
+            String src = pi.applicationInfo == null ? null : pi.applicationInfo.sourceDir;
+            if (TextUtils.isEmpty(src)) {
+                Toast.makeText(this, "读不到插件文件", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            File systemApk = new File("/system/app/GeelyAutoSystemUIPlugin/GeelyAutoSystemUIPlugin.apk");
+            File srcFile = (systemApk.exists() && systemApk.canRead()) ? systemApk : new File(src);
+            String tag = srcFile == systemApk ? "原厂" : "当前";
+            int vc = pi.versionCode;
+            try {
+                PackageInfo ap = getPackageManager().getPackageArchiveInfo(srcFile.getAbsolutePath(), 0);
+                if (ap != null) {
+                    vc = ap.versionCode;
+                }
+            } catch (Throwable ignored) {
+            }
+            File out = new File(dir, "DOCK" + tag + "插件_" + vc + ".apk");
+            FileInputStream in = new FileInputStream(srcFile);
+            FileOutputStream os = new FileOutputStream(out);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+            }
+            os.flush();
+            os.close();
+            in.close();
+            Toast.makeText(this, "已导出到 下载/" + out.getName() + "（" + srcFile.getAbsolutePath() + "）",
+                    Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "导出失败：" + t.getClass().getSimpleName() + " " + t.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showDiag() {        LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), dp(16), dp(18), dp(8));
         card.setBackground(round(0xFF161C27, 20, C_STROKE, 1));
@@ -571,6 +873,25 @@ public class MainActivity extends Activity {
             }
         });
         head.addView(copy);
+
+        TextView exp = label("导出原厂插件", 11, C_TXT2, false);
+        exp.setPadding(dp(10), dp(5), dp(10), dp(5));
+        exp.setBackground(round(C_CHIP, 12));
+        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        eLp.rightMargin = dp(8);
+        exp.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 9001);
+                    Toast.makeText(MainActivity.this, "请允许存储权限，再点一次导出", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                exportPlugin();
+            }
+        });
+        head.addView(exp, eLp);
         card.addView(head);
 
         final TextView t = new TextView(this);
@@ -611,7 +932,8 @@ public class MainActivity extends Activity {
         dlg.show();
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int maxW = getResources().getDisplayMetrics().widthPixels - dp(72);
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int maxW = Math.min((int) (screenW * 0.68f), dp(780));
             dlg.getWindow().setLayout(Math.min(dp(520), maxW), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
     }
@@ -625,27 +947,39 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         currentLevel = -1;
         try {
-            PackageInfo pi = getPackageManager().getPackageInfo(PLUGIN, 0);
+            PackageInfo pi = getPackageManager()
+                    .getPackageInfo(PLUGIN, PackageManager.GET_SIGNATURES);
             String vn = pi.versionName == null ? "?" : pi.versionName;
             sb.append(vn).append("  ·  ").append(pi.versionCode).append('\n');
 
-            Matcher m = Pattern.compile("(a(\\d{1,2}))").matcher(vn);
+            Matcher m = Pattern.compile("\\(a(\\d{1,2})\\)").matcher(vn);
             if (m.find()) {
-                currentLevel = Integer.parseInt(m.group(2));
-                sb.append("当前  自定义 ").append(currentLevel).append("% 浓度");
+                currentLevel = Integer.parseInt(m.group(1));
+                String lvName = null;
+                for (int i = 0; i < LEVELS.length; i++) {
+                    if (LEVELS[i][0].equals(String.valueOf(currentLevel))) {
+                        lvName = LEVELS[i][1];
+                    }
+                }
+                sb.append("当前  ").append(lvName == null ? "自定义 " : lvName + " ")
+                        .append(currentLevel).append("% 浓度");
             } else {
                 sb.append("当前  原厂浓度");
+            }
+            int live = levelPref();
+            if (live > 0) {
+                sb.append('\n').append("实时  ").append(live).append("%（App 广播下发，点档位即生效）");
             }
 
             if (verifyingInstall && beforeInstallVer != null) {
                 String now = vn + "/" + pi.versionCode;
-                if (now.equals(beforeInstallVer)) {
-                    sb.append('\n').append("⚠ 安装看似完成，但插件版本没变（")
-                            .append(beforeInstallVer).append("）");
-                } else {
-                    sb.append('\n').append("✔ 插件已被替换为 ").append(vn);
-                }
                 verifyingInstall = false;
+                if (now.equals(beforeInstallVer)) {
+                    setStatus("⚠ 安装看似完成，但插件版本没变（" + beforeInstallVer
+                            + "）。长按 OK 键 10 秒以上重启再看一次。");
+                } else {
+                    setStatus("✔ 插件已被替换为 " + vn + "，长按 OK 键 10 秒以上重启车机后底栏生效。");
+                }
             }
 
             sb.append('\n').append("签名  ").append(sigOf(pi)).append(" · 更新 ")
@@ -665,7 +999,7 @@ public class MainActivity extends Activity {
 
         if (!autoSelected && currentLevel > 0) {
             for (int i = 0; i < LEVELS.length; i++) {
-                if (Integer.parseInt(LEVELS[i][1]) == currentLevel) {
+                if (Integer.parseInt(LEVELS[i][0]) == currentLevel) {
                     selectLevel(i);
                     break;
                 }
@@ -679,6 +1013,7 @@ public class MainActivity extends Activity {
 
     private void startInstall(String asset, String percent) {
         setStatus("正在解包 " + percent + "% 档位包…");
+        saveLevelPref(Integer.parseInt(percent));
         final String assetName = asset;
         final String levelName = percent + "%";
         new Thread(new Runnable() {
@@ -826,6 +1161,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 插件把每次 apply 的日志和抓图结果广播回来，App 存内存里给诊断面板看 */
+    private void registerDiagReceiver() {
+        diagReceiver = new BroadcastReceiver() {
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null) {
+                    return;
+                }
+                String line = intent.getStringExtra("line");
+                String msg = intent.getStringExtra("msg");
+                if (line != null) {
+                    diagLines.add(line);
+                    while (diagLines.size() > 200) {
+                        diagLines.remove(0);
+                    }
+                }
+                if (msg != null) {
+                    pluginResult = msg;
+                }
+            }
+        };
+        IntentFilter f = new IntentFilter("com.dockbar.dock.DIAG");
+        f.addAction("com.dockbar.dock.RESULT");
+        try {
+            registerReceiver(diagReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        } catch (Throwable t) {
+            registerReceiver(diagReceiver, f);
+        }
+    }
+
     // ---------------- 还原 ----------------
 
     private void doRestore() {
@@ -876,16 +1240,22 @@ public class MainActivity extends Activity {
                             final Runnable onPos, final Runnable onNeg) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(18), dp(20), dp(8));
+        card.setPadding(dp(26), dp(22), dp(26), dp(10));
         card.setBackground(round(0xFF161C27, 20, C_STROKE, 1));
 
-        card.addView(label(title, 17, C_TXT, true));
+        card.addView(label(title, 22 / uiScale, C_TXT, true));
 
-        TextView msg = label(body, 13, C_TXT2, false);
+        TextView msg = label(body, 17 / uiScale, C_TXT2, false);
+        msg.setLineSpacing(dp(10), 1f);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        mLp.topMargin = dp(10);
-        card.addView(msg, mLp);
+        mLp.topMargin = dp(16);
+        ScrollView msgScroll = new ScrollView(this);
+        msgScroll.setVerticalScrollBarEnabled(false);
+        msgScroll.addView(msg);
+        int maxMsg = (int) (getResources().getDisplayMetrics().heightPixels * 0.58f);
+        card.addView(msgScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
@@ -898,7 +1268,7 @@ public class MainActivity extends Activity {
         final AlertDialog dlg = new AlertDialog.Builder(this).setView(card).create();
 
         if (!TextUtils.isEmpty(negText)) {
-            TextView neg = label(negText, 14, C_TXT2, false);
+            TextView neg = label(negText, 17 / uiScale, C_TXT2, false);
             neg.setGravity(Gravity.CENTER);
             neg.setPadding(dp(16), dp(10), dp(16), dp(10));
             neg.setOnClickListener(new View.OnClickListener() {
@@ -912,7 +1282,7 @@ public class MainActivity extends Activity {
             btns.addView(neg);
         }
 
-        TextView pos = label(posText, 14, C_ACCENT, true);
+        TextView pos = label(posText, 17 / uiScale, C_ACCENT, true);
         pos.setGravity(Gravity.CENTER);
         pos.setPadding(dp(18), dp(10), dp(14), dp(10));
         pos.setOnClickListener(new View.OnClickListener() {
@@ -928,8 +1298,9 @@ public class MainActivity extends Activity {
         dlg.show();
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int maxW = getResources().getDisplayMetrics().widthPixels - dp(72);
-            dlg.getWindow().setLayout(Math.min(dp(460), maxW), ViewGroup.LayoutParams.WRAP_CONTENT);
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int maxW = Math.min((int) (screenW * 0.68f), dp(780));
+            dlg.getWindow().setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
     }
 
@@ -939,8 +1310,10 @@ public class MainActivity extends Activity {
         if (statusText == null) {
             return;
         }
-        statusText.setText(s);
-        statusText.setVisibility(TextUtils.isEmpty(s) ? View.GONE : View.VISIBLE);
+        boolean empty = TextUtils.isEmpty(s);
+        statusBusy = !empty;
+        statusText.setText(empty ? idleLine() : s);
+        statusText.setTextColor(empty ? C_MUTED : C_TXT2);
     }
 
     private boolean agreed() {

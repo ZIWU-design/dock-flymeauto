@@ -64,7 +64,7 @@ public class DockPreview extends View {
         if (w <= 0 || h <= 0) {
             return;
         }
-        float radius = h / 5f;
+        float radius = h / 6f;
 
         // ---------- 背景：浅色桌面 ----------
         rect.set(0, 0, w, h);
@@ -84,7 +84,7 @@ public class DockPreview extends View {
 
         // ---------- 底栏 ----------
         float insetX = h * 0.055f;
-        dock.set(insetX, h * 0.45f, w - insetX, h * 0.93f);
+        dock.set(insetX, h * 0.29f, w - insetX, h * 0.87f);
         float dockR = h / 6.5f;
         paint.setColor(Color.argb(alpha, 0x29, 0x24, 0x20));
         canvas.drawRoundRect(dock, dockR, dockR, paint);

@@ -1,14 +1,22 @@
 # 构建中间产物
 build/out/
+build/tmp/
 
-# 签名私钥（绝不要入库）
+# 签名材料（绝不要入库）
 *.keystore
+build/platformkey/
 
 # 内置到 APK 的插件包（单个 16MB，可用 build/extract_assets.py 从原工具重新抽取）
 assets/*.apk
+assets_new/
 
 # 编译出来的成品包
 *.apk
+*.idsig
+
+# 预览临时图（渲染脚本保留，图不放仓库，压缩版在 docs/img）
+preview/*.png
+preview/real2/
 
 # 系统文件
 Thumbs.db

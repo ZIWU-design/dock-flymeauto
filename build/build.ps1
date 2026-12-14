@@ -44,20 +44,18 @@ if ($LASTEXITCODE -ne 0) { throw 'assemble failed' }
 & "$bt\zipalign.exe" -f -p 4 "$out\unsigned.apk" "$out\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
-Write-Output '[6/6] apksigner'
-$ks = Join-Path $here 'dock.keystore'
-if (-not (Test-Path $ks)) {
-    & "$jdk\bin\keytool.exe" -genkeypair -keystore $ks -alias dock -keyalg RSA -keysize 2048 `
-        -validity 10000 -storepass dock123456 -keypass dock123456 `
-        -dname 'CN=DOCK, O=DOCK, C=CN'
-}
-& "$jdk\bin\java.exe" -jar "$bt\lib\apksigner.jar" sign --ks $ks --ks-pass pass:dock123456 --key-pass pass:dock123456 `
+Write-Output '[6/6] apksigner（车机平台密钥 platform）'
+$keyDir = Join-Path $here 'platformkey'
+$pk8 = Join-Path $keyDir 'platform.pk8'
+$pem = Join-Path $keyDir 'platform.x509.pem'
+if (-not (Test-Path $pk8)) { throw "missing $pk8" }
+& "$jdk\bin\java.exe" -jar "$bt\lib\apksigner.jar" sign --key $pk8 --cert $pem `
     --min-sdk-version 28 --v1-signing-enabled true --v2-signing-enabled true `
     --out "$out\signed.apk" "$out\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 
 & "$jdk\bin\java.exe" -jar "$bt\lib\apksigner.jar" verify --print-certs "$out\signed.apk"
 
-$finalName = Join-Path $proj 'DOCK底栏美化_v1.3.apk'
+$finalName = Join-Path $proj 'DOCK底栏美化_v1.14.apk'
 Copy-Item -LiteralPath "$out\signed.apk" -Destination $finalName -Force
 'OK -> {0} ({1:N2} MB)' -f $finalName, ((Get-Item $finalName).Length / 1MB)
